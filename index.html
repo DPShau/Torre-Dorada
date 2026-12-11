@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Torre Dorada</title>
+<meta name="claude:search" content="Juego móvil de apilar bloques con un solo toque. Cada bloque bien colocado da monedas que se gastan en mejoras, como un juego idle o clicker. Parecido a Stack.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg1:#1d1b4b;--bg2:#4a2b6b;--ink:#fff7e8;--gold:#ffc83d;--panel:#14123a;--mute:#b9b3dc;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:linear-gradient(#1d1b4b,#4a2b6b);color:var(--ink);font-family:'Bricolage Grotesque',system-ui,sans-serif;user-select:none;touch-action:manipulation}
+#app{position:relative;height:100%;max-width:480px;margin:0 auto}
+canvas{width:100%;height:100%;display:block}
+#hud{position:absolute;top:10px;left:0;right:0;display:flex;justify-content:space-between;padding:0 16px;pointer-events:none;font-weight:800}
+#score{position:absolute;top:44px;left:0;right:0;text-align:center;font-size:64px;font-weight:800;pointer-events:none;text-shadow:0 3px 0 rgba(0,0,0,.25)}
+#msg{position:absolute;top:130px;left:0;right:0;text-align:center;font-size:22px;color:var(--gold);font-weight:800;pointer-events:none;opacity:0;transition:opacity .2s}
+#menu{position:absolute;inset:0;background:rgba(20,18,58,.92);display:flex;flex-direction:column;padding:20px 16px;overflow-y:auto}
+#menu.hide{display:none}
+h1{margin:6px 0 2px;font-size:34px}
+.sub{color:var(--mute);margin:0 0 14px}
+h2{font-size:17px;margin:14px 0 8px;color:var(--gold)}
+button{font:inherit;border:0;cursor:pointer;color:inherit}
+#play{background:var(--gold);color:#2a1a00;font-weight:800;font-size:22px;padding:14px;border-radius:14px;margin-bottom:16px}
+.up{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--panel);border:2px solid #2d2a6b;border-radius:12px;padding:10px 12px;margin-bottom:8px;width:100%;text-align:left}
+.up b{display:block}.up small{color:var(--mute)}
+.up .c{background:var(--gold);color:#2a1a00;font-weight:800;border-radius:10px;padding:8px 10px;white-space:nowrap}
+.up:disabled{opacity:.5}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="c"></canvas>
+  <div id="hud"><span id="coins"></span><span id="best"></span></div>
+  <div id="score">0</div>
+  <div id="msg"></div>
+  <div id="menu">
+    <h1>Torre Dorada</h1>
+    <p class="sub" id="sub">Toca para soltar el bloque. Cuanto mejor encaje, más monedas.</p>
+    <button id="play">Jugar</button>
+    <button class="up" id="mute"></button><h2 id="mh"></h2><div id="mis"></div><div id="cal"></div><p class="sub" id="nx"></p><h2>Mejoras</h2><div id="ups"></div><h2>Temas</h2><div id="thm"></div>
+  </div>
+</div>
+<script>
+(function(){
+var cv=document.getElementById('c'),ctx=cv.getContext('2d');
+var W=360,Hh=640,BH=26,dpr=Math.min(window.devicePixelRatio||1,2);
+var S={coins:0,best:0,mute:false,theme:0,owned:[0],m:null,start:0,done:[],up:{w:0,t:0,m:0,p:0}};
+try{var sv=JSON.parse(localStorage.getItem('torre1')||'null');if(sv){S.coins=sv.coins||0;S.best=sv.best||0;S.mute=!!sv.mute;S.theme=sv.theme||0;S.owned=sv.owned||[0];S.m=sv.m||null;S.start=sv.start||0;S.done=sv.done||[];Object.assign(S.up,sv.up||{});}}catch(e){}
+function save(){try{localStorage.setItem('torre1',JSON.stringify(S));}catch(e){}}
+var AC=null;function snd(f,d,t){try{if(S.mute)return;if(!AC)AC=new (window.AudioContext||window.webkitAudioContext)();var o=AC.createOscillator(),g=AC.createGain();o.type=t||'sine';o.frequency.value=f;g.gain.value=.15;g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+var UPS=[
+ {k:'w',n:'Base ancha',d:'Empiezas con un bloque más grande',b:30,f:1.7},
+ {k:'t',n:'Imán',d:'Perdona fallos pequeños al encajar',b:40,f:1.8},
+ {k:'m',n:'Monedas x',d:'Más monedas por bloque',b:50,f:1.9},
+ {k:'p',n:'Ingresos pasivos',d:'Monedas por segundo, incluso sin jugar',b:60,f:1.8}
+];
+function cost(u){return Math.round(UPS[u].b*Math.pow(UPS[u].f,S.up[UPS[u].k]));}
+function resize(){cv.width=cv.clientWidth*dpr;cv.height=cv.clientHeight*dpr;}
+window.addEventListener('resize',resize);resize();
+var blocks,cur,dir,n,combo,run,cam,camT,hue,over,parts=[],sp=[];
+var THEMES=[{n:'Arcoíris',p:0},{n:'Océano',p:150,c:190,r:60},{n:'Bosque',p:300,c:90,r:60},{n:'Fuego',p:500,c:0,r:50}];
+function nextHue(h){var t=THEMES[S.theme];if(!t||!t.r)return h+12;return t.c+((h-t.c+12)%t.r);}
+function gday(){var d=new Date(Date.now()-8*36e5);return Math.floor((d.getTime()-d.getTimezoneOffset()*6e4)/864e5);}
+function mis(){if(!S.start)S.start=gday();if(!S.m||S.m.d!==gday()){S.m={d:gday(),p:{f:0,k:0,g:0},c:[0,0,0]};}return S.m;}
+function dayIdx(){mis();return (gday()-S.start)%30;}
+function goals(){var d=dayIdx(),f=8+Math.floor(d*.6)+d%3,k=5+Math.floor(d/3)+d%2,g=2+Math.floor(d/10);return [{id:'f',t:'Llega al piso '+f,g:f,r:40+d*2},{id:'k',t:'Haz '+k+' perfectos',g:k,r:35+d*2},{id:'g',t:'Juega '+g+' partidas',g:g,r:30+d}];}
+function renderExtra(){
+ var mb=document.getElementById('mute');mb.textContent=S.mute?'🔇 Sonido: no':'🔊 Sonido: sí';mb.onclick=function(){S.mute=!S.mute;save();renderExtra();};
+ var m=mis(),box=document.getElementById('mis');box.innerHTML='';
+ var di=dayIdx();document.getElementById('mh').textContent='Misiones · Día '+(di+1)+' de 30';
+ var cal=document.getElementById('cal'),h='';for(var j=0;j<30;j++){h+='<span style="display:inline-block;width:9px;height:9px;margin:2px;border-radius:50%;background:'+(S.done.indexOf(j)>=0?'var(--gold)':j===di?'#fff':'#3a3780')+'"></span>';}cal.innerHTML=h;
+ var nx=new Date();nx.setHours(8,0,0,0);if(nx<=new Date())nx.setDate(nx.getDate()+1);var mn=Math.round((nx-new Date())/6e4);document.getElementById('nx').textContent='Nuevas misiones a las 8:00 (en '+Math.floor(mn/60)+' h '+(mn%60)+' min)';
+ goals().forEach(function(g,i){var v=Math.min(m.p[g.id],g.g),done=v>=g.g,b=document.createElement('button');b.className='up';b.disabled=!done||!!m.c[i];
+  b.innerHTML='<span><b>'+g.t+'</b><small>'+v+' / '+g.g+'</small></span><span class="c">'+(m.c[i]?'✓':'🪙 '+g.r)+'</span>';
+  b.onclick=function(){S.coins+=g.r;m.c[i]=1;if(m.c[0]&&m.c[1]&&m.c[2]&&S.done.indexOf(dayIdx())<0)S.done.push(dayIdx());save();upd();renderUps();};box.appendChild(b);});
+ var tb=document.getElementById('thm');tb.innerHTML='';
+ THEMES.forEach(function(t,i){var own=S.owned.indexOf(i)>=0,b=document.createElement('button');b.className='up';b.disabled=!own&&S.coins<t.p;
+  b.innerHTML='<span><b>'+t.n+'</b><small>'+(S.theme===i?'En uso':own?'Toca para usar':'Colores nuevos')+'</small></span><span class="c">'+(own?(S.theme===i?'✓':'Usar'):'🪙 '+t.p)+'</span>';
+  b.onclick=function(){if(own){S.theme=i;}else if(S.coins>=t.p){S.coins-=t.p;S.owned.push(i);S.theme=i;}save();upd();renderUps();};tb.appendChild(b);});
+}
+function burst(){for(var i=0;i<16;i++){var a=Math.random()*6.28,s=1+Math.random()*3;sp.push({x:cur.x+Math.random()*cur.w,y:-(blocks.length)*BH,vx:Math.cos(a)*s,vy:Math.sin(a)*s-2,l:1});}}
+function startGame(){
+ var bw=150+S.up.w*12;
+ var th=THEMES[S.theme]||THEMES[0];hue=th.r?th.c+Math.random()*th.r:Math.random()*360;blocks=[{x:(W-bw)/2,w:bw,h:0,c:hue}];n=0;combo=0;cam=0;camT=0;run=true;parts=[];
+ spawn();document.getElementById('menu').classList.add('hide');upd();
+}
+function spawn(){var t=blocks[blocks.length-1];cur={x:-t.w,w:t.w,v:Math.min(2.2+n*0.07,6.5)};dir=1;}
+function say(t){var m=document.getElementById('msg');m.textContent=t;m.style.opacity=1;setTimeout(function(){m.style.opacity=0;},500);}
+function drop(){
+ if(!run)return;
+ var t=blocks[blocks.length-1],tol=4+S.up.t*3,d=cur.x-t.x,perfect=false;
+ if(Math.abs(d)<=tol){cur.x=t.x;perfect=true;combo++;}
+ else{
+  var l=Math.max(cur.x,t.x),r=Math.min(cur.x+cur.w,t.x+t.w);
+  if(r-l<=2){end();return;}
+  parts.push({x:cur.x<t.x?cur.x:r,w:cur.w-(r-l),y:blocks.length,vy:0,off:0,h:hue});
+  cur.x=l;cur.w=r-l;combo=0;
+ }
+ var gain=Math.round((1+Math.floor(n/5))*(1+S.up.m*0.5)*(perfect?2:1)*(combo>2?2:1));
+ S.coins+=gain;n++;if(perfect){snd(520+Math.min(combo,8)*70,.25,'triangle');burst();mis().p.k++;}else snd(260,.12,'square');
+ if(perfect){if(combo>2&&cur.w<t.w+40)cur.w=Math.min(cur.w+6,150+S.up.w*12);say(combo>2?'¡Racha x'+combo+'!':'¡Perfecto!');}
+ cur.h=n;cur.c=hue;blocks.push({x:cur.x,w:cur.w,h:n,c:hue});hue=nextHue(hue);
+ camT=Math.max(0,(n-7))*BH;
+ var bg='linear-gradient(hsl('+((hue+200)%360)+',50%,16%),hsl('+((hue+260)%360)+',45%,28%))';document.body.style.background=bg;document.documentElement.style.background=bg;
+ spawn();upd();
+}
+function end(){
+ run=false;snd(120,.5,'sawtooth');var mm=mis();mm.p.g++;mm.p.f=Math.max(mm.p.f,n);parts.push({x:cur.x,w:cur.w,y:blocks.length,vy:0,off:0,h:hue});
+ if(n>S.best)S.best=n;save();upd();
+ setTimeout(function(){
+  document.getElementById('sub').textContent='Has llegado al piso '+n+'. Mejora tu torre y vuelve a intentarlo.';
+  document.getElementById('play').textContent='Jugar otra vez';
+  renderUps();document.getElementById('menu').classList.remove('hide');
+ },700);
+}
+function upd(){
+ document.getElementById('coins').textContent='🪙 '+Math.floor(S.coins);
+ document.getElementById('best').textContent='Récord '+S.best;
+ document.getElementById('score').textContent=n||0;
+}
+function renderUps(){renderExtra();
+ var box=document.getElementById('ups');box.innerHTML='';
+ UPS.forEach(function(u,i){
+  var b=document.createElement('button');b.className='up';var c=cost(i);
+  b.disabled=S.coins<c;
+  b.innerHTML='<span><b>'+u.n+' (nivel '+S.up[u.k]+')</b><small>'+u.d+'</small></span><span class="c">🪙 '+c+'</span>';
+  b.onclick=function(){if(S.coins>=c){S.coins-=c;S.up[u.k]++;save();upd();renderUps();}};
+  box.appendChild(b);
+ });
+}
+setInterval(function(){if(S.up.p>0){S.coins+=S.up.p;save();upd();if(!document.getElementById('menu').classList.contains('hide'))renderUps();}},1000);
+function frame(){
+ var sc=cv.width/W,k=sc;ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);
+ var vh=cv.height/sc;ctx.setTransform(sc,0,0,sc,0,0);
+ cam+=(camT-cam)*0.1;
+ var base=vh-90+cam;
+ function drawB(x,w,i,c,a){ctx.fillStyle='hsl('+c+',70%,'+(58)+'%)';ctx.fillRect(x,base-(i+1)*BH,w,BH-2);ctx.fillStyle='rgba(255,255,255,.22)';ctx.fillRect(x,base-(i+1)*BH,w,5);}
+ if(blocks){
+  blocks.forEach(function(b,i){drawB(b.x,b.w,i,b.c!==undefined?b.c:hue-12*(blocks.length-i),1);});
+  if(run){cur.x+=cur.v*dir;if(cur.x+cur.w>W+30)dir=-1;if(cur.x<-30)dir=1;drawB(cur.x,cur.w,blocks.length,hue,1);}
+  parts.forEach(function(p){p.vy+=0.6;p.off+=p.vy;ctx.globalAlpha=Math.max(0,1-p.off/400);ctx.fillStyle='hsl('+p.h+',70%,58%)';ctx.fillRect(p.x,base-(p.y+1)*BH+p.off,p.w,BH-2);ctx.globalAlpha=1;});
+  parts=parts.filter(function(p){return p.off<400;});
+  sp.forEach(function(p){p.x+=p.vx;p.y+=p.vy;p.vy+=.15;p.l-=.025;ctx.globalAlpha=Math.max(0,p.l);ctx.fillStyle='#ffc83d';ctx.fillRect(p.x,base+p.y,4,4);});ctx.globalAlpha=1;sp=sp.filter(function(p){return p.l>0;});
+ }
+ ctx.fillStyle='#0e0c2b';ctx.fillRect(0,base,W,300);
+ requestAnimationFrame(frame);
+}
+function tap(e){if(!document.getElementById('menu').classList.contains('hide'))return;e.preventDefault();drop();}
+cv.addEventListener('pointerdown',tap);
+document.addEventListener('keydown',function(e){if(e.code==='Space')drop();});
+document.getElementById('play').onclick=startGame;
+upd();renderUps();frame();
+})();
+</script>
+</body>
+</html>
